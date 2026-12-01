@@ -1,0 +1,8 @@
+rules:
+  - id: interdire-eval
+    languages: [javascript]
+    severity: ERROR
+    message: >-
+      eval() execute une chaine comme du code : injection de code possible
+      (CWE-95). Utiliser un parseur dedie a la place.
+    pattern: eval(...)
