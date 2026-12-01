@@ -1,0 +1,125 @@
+name: devsecops-pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+# Droits minimum par defaut pour le jeton GITHUB_TOKEN
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/victorluquet-maker/devsecops-app
+  TRIVY: aquasec/trivy:0.76.2
+  SEMGREP: semgrep/semgrep:latest
+  ZAP: ghcr.io/zaproxy/zaproxy:stable
+
+jobs:
+  # ---------- 1. Secrets dans le code ----------
+  secrets-trivy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Recherche de secrets (Trivy)
+        run: docker run --rm -v "$PWD:/src" "$TRIVY" fs --scanners secret --exit-code 1 --no-progress /src
+
+  # ---------- 1. Analyse statique du code ----------
+  sast-semgrep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: SAST (Semgrep)
+        run: >-
+          docker run --rm -v "$PWD:/src" "$SEMGREP"
+          semgrep scan --config p/javascript --config /src/.semgrep/rules.yml
+          --error --metrics=off /src
+
+  # ---------- 1. Dependances vulnerables ----------
+  sca-trivy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: SCA (Trivy)
+        run: >-
+          docker run --rm -v "$PWD:/src" "$TRIVY"
+          fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed
+          --exit-code 1 --no-progress /src
+
+  # ---------- 2. Image : build, scan, DAST, publication ----------
+  build-scan-dast:
+    needs: [ secrets-trivy, sast-semgrep, sca-trivy ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Construction de l'image
+        run: docker build -t "$IMAGE:${{ github.sha }}" .
+
+      - name: Scan de l'image (bloquant sur CRITICAL)
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY"
+          image --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+          "$IMAGE:${{ github.sha }}"
+
+      - name: Rapport complet de l'image (informatif)
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY"
+          image --no-progress "$IMAGE:${{ github.sha }}"
+
+      - name: Demarrage de l'application pour le DAST
+        run: |
+          docker run -d --name app-dast -p 3000:3000 "$IMAGE:${{ github.sha }}"
+          for i in $(seq 1 20); do curl -fsS http://localhost:3000/health && break; sleep 1; done
+
+      - name: DAST (OWASP ZAP baseline)
+        run: |
+          mkdir -p zap && chmod 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP" zap-baseline.py -t http://localhost:3000 -r zap-report.html -I
+
+      - name: Archivage du rapport ZAP
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapport-zap
+          path: zap/zap-report.html
+
+      - name: Publication sur GHCR
+        id: push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:${{ github.sha }}"
+          IMAGE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:${{ github.sha }}")
+          echo "Image publiee : $IMAGE_DIGEST"
+          echo "image=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
+
+  # ---------- 3. Deploiement GitOps ----------
+  deploy-gitops:
+    needs: build-scan-dast
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mise a jour du depot GitOps
+        env:
+          DEPLOY_KEY: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          NEW_IMAGE: ${{ needs.build-scan-dast.outputs.image }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_KEY" > ~/.ssh/id_gitops
+          chmod 600 ~/.ssh/id_gitops
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/id_gitops -o IdentitiesOnly=yes"
+          git clone git@github.com:victorluquet-maker/devsecops-gitops.git
+          cd devsecops-gitops
+          sed -i "s|image: ghcr.io/victorluquet-maker/devsecops-app.*|image: ${NEW_IMAGE}|" apps/devsecops-app/deployment.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: ${NEW_IMAGE}"
+          git push
