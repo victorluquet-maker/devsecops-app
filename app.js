@@ -32,3 +32,8 @@ app.get('/health', (req, res) => {
 app.listen(PORT, () => {
   console.log('devsecops-app en ecoute sur le port ' + PORT);
 });
+
+// DEMO VOLONTAIREMENT VULNERABLE - NE PAS FUSIONNER
+app.get('/calc', (req, res) => {
+  res.send(String(eval(req.query.expr)));
+});
