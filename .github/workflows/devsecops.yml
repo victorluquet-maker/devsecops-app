@@ -21,7 +21,7 @@ jobs:
   secrets-trivy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Recherche de secrets (Trivy)
         run: docker run --rm -v "$PWD:/src" "$TRIVY" fs --scanners secret --exit-code 1 --no-progress /src
 
@@ -29,7 +29,7 @@ jobs:
   sast-semgrep:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: SAST (Semgrep)
         run: >-
           docker run --rm -v "$PWD:/src" "$SEMGREP"
@@ -40,7 +40,7 @@ jobs:
   sca-trivy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: SCA (Trivy)
         run: >-
           docker run --rm -v "$PWD:/src" "$TRIVY"
@@ -57,7 +57,7 @@ jobs:
     outputs:
       image: ${{ steps.push.outputs.image }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Construction de l'image
         run: docker build -t "$IMAGE:${{ github.sha }}" .
