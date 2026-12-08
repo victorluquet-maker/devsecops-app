@@ -1,11 +1,11 @@
 # ---- Etape 1 : installation des dependances de production ----
-FROM node:24-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
 # ---- Etape 2 : image finale minimale ----
-FROM node:24-alpine
+FROM node:26-alpine
 LABEL org.opencontainers.image.source="https://github.com/victorluquet-maker/devsecops-app"
 LABEL org.opencontainers.image.description="Application de demonstration DevSecOps"
 
